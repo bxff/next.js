@@ -40,7 +40,7 @@ impl<T: Iterator<Item = Result<LookupEntry>>> Ord for Box<ActiveIterator<T>> {
     }
 }
 
-/// An iterator that merges multiple sorted iterators into a single sorted iterator. Internal it
+/// An iterator that merges multiple sorted iterators into a single sorted iterator. Internally it
 /// uses an heap of iterators to iterate them in order.
 pub struct MergeIter<T: Iterator<Item = Result<LookupEntry>>> {
     heap: BinaryHeap<Box<ActiveIterator<T>>>,
