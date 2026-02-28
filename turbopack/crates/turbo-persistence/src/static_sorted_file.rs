@@ -368,7 +368,7 @@ impl StaticSortedFile {
                     results.reverse();
                     // Add the entry at `m`
                     results.push(self.handle_key_match(ty, val, &block, value_block_cache)?);
-                    // Forward scan: only non-Deleted values can appear here
+                    // Forward scan: collect remaining entries with the same key
                     for i in (m + 1)..entry_count {
                         let GetKeyEntryResult {
                             hash,
@@ -379,11 +379,6 @@ impl StaticSortedFile {
                         if compare_hash_key(hash, entry_key, key_hash, key) != Ordering::Equal {
                             break;
                         }
-                        debug_assert!(
-                            ty != KEY_BLOCK_ENTRY_TYPE_DELETED,
-                            "Deleted should sort before all values and never appear in forward \
-                             scan"
-                        );
                         results.push(self.handle_key_match(ty, val, &block, value_block_cache)?);
                     }
                     return Ok(SstLookupResult::Found(results));

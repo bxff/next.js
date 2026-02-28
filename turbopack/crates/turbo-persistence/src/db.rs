@@ -1446,15 +1446,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         Ok(results)
     }
 
-    /// Deduplicates a list of values. The output order is undefined (callers must
-    /// not rely on any particular ordering).
-    fn dedup_output(output: &mut SmallVec<[ArcBytes; 1]>) {
-        // Implementation is to sort and dedup since it is trivial and we expect the lists to be
-        // extremely short.
-        output.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
-        output.dedup_by(|a, b| a.as_ref() == b.as_ref());
-    }
-
     /// Shared implementation for `get` and `get_multiple`.
     ///
     /// If `FIND_ALL` is false, stops after finding the first match.
@@ -1551,7 +1542,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                             } else {
                                 span.record("result_size", size);
                             }
-                            Self::dedup_output(&mut output);
                             return Ok(output);
                         }
                     }
@@ -1576,7 +1566,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         } else {
             span.record("result_size", size);
         }
-        Self::dedup_output(&mut output);
         Ok(output)
     }
 

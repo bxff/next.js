@@ -117,13 +117,7 @@ impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     /// For `MultiValue`: deletes discard all prior entries for that key within this batch,
     /// but the tombstone itself is kept to shadow older SSTs. Duplicate values are also removed.
     pub fn sorted(&mut self) -> (&[CollectorEntry<K>], usize) {
-        self.entries.sort_unstable_by(|a, b| {
-            a.key
-                .cmp(&b.key)
-                // Tombstones must sort before other values for the same key so that
-                // the SST binary-search hits them first during FIND_ALL scans.
-                .then_with(|| b.value.is_deleted().cmp(&a.value.is_deleted()))
-        });
+        self.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key));
         (&self.entries, self.total_key_size)
     }
 
