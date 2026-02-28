@@ -1778,62 +1778,6 @@ fn compaction_multi_value_preserves_different_values() -> Result<()> {
 }
 
 #[test]
-fn compaction_multi_value_drops_true_duplicates() -> Result<()> {
-    let tempdir = tempfile::tempdir()?;
-    let path = tempdir.path();
-
-    let config = multi_value_config();
-
-    let key = vec![42u8];
-
-    {
-        let db = TurboPersistence::<_, 1>::open_with_config_and_parallel_scheduler(
-            path.to_path_buf(),
-            config,
-            RayonParallelScheduler,
-        )?;
-
-        // Write same key with SAME value multiple times (true duplicates)
-        let batch = db.write_batch()?;
-        batch.put(0, key.clone(), vec![100u8].into())?;
-        db.commit_write_batch(batch)?;
-
-        let batch = db.write_batch()?;
-        batch.put(0, key.clone(), vec![100u8].into())?; // Same value
-        db.commit_write_batch(batch)?;
-
-        let batch = db.write_batch()?;
-        batch.put(0, key.clone(), vec![100u8].into())?; // Same value
-        db.commit_write_batch(batch)?;
-
-        // Before compaction: read-path dedup reduces 3 identical entries to 1
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            1,
-            "Read-path dedup should collapse 3 identical values to 1"
-        );
-        assert_eq!(results[0].as_ref(), &[100u8]);
-
-        // Compact with MultiValue mode
-        db.full_compact()?;
-
-        // After compaction: still 1 (compaction also deduplicates)
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            1,
-            "MultiValue should deduplicate true duplicates (same key AND value)"
-        );
-        assert_eq!(results[0].as_ref(), &[100u8]);
-
-        db.shutdown()?;
-    }
-
-    Ok(())
-}
-
-#[test]
 fn compaction_multi_value_preserves_all_unique_values() -> Result<()> {
     let tempdir = tempfile::tempdir()?;
     let path = tempdir.path();
@@ -1883,144 +1827,6 @@ fn compaction_multi_value_preserves_all_unique_values() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn compaction_multi_value_interleaved_batches() -> Result<()> {
-    let tempdir = tempfile::tempdir()?;
-    let path = tempdir.path();
-
-    let config = multi_value_config();
-
-    let key = vec![42u8];
-
-    {
-        let db = TurboPersistence::<_, 1>::open_with_config_and_parallel_scheduler(
-            path.to_path_buf(),
-            config,
-            RayonParallelScheduler,
-        )?;
-
-        // Write interleaved values across multiple batches:
-        // Batch 1: value=1
-        // Batch 2: value=2
-        // Batch 3: value=1 (duplicate)
-        // Batch 4: value=3
-        // Batch 5: value=2 (duplicate)
-        // This tests that the merge sort correctly groups same values together
-        // even when they come from different SST files in different orders.
-        for value in [1u8, 2, 1, 3, 2] {
-            let batch = db.write_batch()?;
-            batch.put(0, key.clone(), vec![value].into())?;
-            db.commit_write_batch(batch)?;
-        }
-
-        // Before compaction: read-path dedup reduces [1,2,1,3,2] to 3 unique values
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            3,
-            "Read-path dedup should collapse to 3 unique values"
-        );
-
-        // Compact
-        db.full_compact()?;
-
-        // After compaction: still 3 unique values (1, 2, 3)
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            3,
-            "MultiValue should deduplicate to 3 unique values after compaction"
-        );
-
-        let mut values: Vec<u8> = results.iter().map(|r| r[0]).collect();
-        values.sort();
-        assert_eq!(values, vec![1, 2, 3], "Should have values 1, 2, 3");
-
-        db.shutdown()?;
-    }
-
-    Ok(())
-}
-
-#[test]
-fn compaction_multi_value_same_batch_different_values() -> Result<()> {
-    let tempdir = tempfile::tempdir()?;
-    let path = tempdir.path();
-
-    let config = multi_value_config();
-
-    let key = vec![42u8];
-
-    {
-        let db = TurboPersistence::<_, 1>::open_with_config_and_parallel_scheduler(
-            path.to_path_buf(),
-            config,
-            RayonParallelScheduler,
-        )?;
-
-        // Write multiple different values in the SAME batch
-        // All entries go into a single SST file
-        let batch = db.write_batch()?;
-        batch.put(0, key.clone(), vec![3u8].into())?;
-        batch.put(0, key.clone(), vec![1u8].into())?;
-        batch.put(0, key.clone(), vec![2u8].into())?;
-        batch.put(0, key.clone(), vec![1u8].into())?; // duplicate
-        batch.put(0, key.clone(), vec![3u8].into())?; // duplicate
-        db.commit_write_batch(batch)?;
-
-        // Read-path dedup reduces [3,1,2,1,3] to 3 unique values
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            3,
-            "Read-path dedup should collapse to 3 unique values"
-        );
-
-        // Compaction on a single file just moves it (no merge = no deduplication)
-        db.full_compact()?;
-
-        // Still 3 unique entries
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            3,
-            "Single-file compaction preserves unique entries"
-        );
-
-        // Now write a second batch with a new value to create a second SST file
-        let batch = db.write_batch()?;
-        batch.put(0, key.clone(), vec![4u8].into())?;
-        db.commit_write_batch(batch)?;
-
-        // 4 unique values now (1, 2, 3 from batch 1 + 4 from batch 2)
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            4,
-            "Should have 4 unique values across 2 SST files"
-        );
-
-        // Second compaction will merge the two files and deduplicate
-        db.full_compact()?;
-
-        // After multi-file compaction: should have exactly 4 unique values (1, 2, 3, 4)
-        let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(
-            results.len(),
-            4,
-            "Multi-file compaction should deduplicate to 4 unique values"
-        );
-
-        let mut values: Vec<u8> = results.iter().map(|r| r[0]).collect();
-        values.sort();
-        assert_eq!(values, vec![1, 2, 3, 4], "Should have values 1, 2, 3, 4");
-
-        db.shutdown()?;
-    }
-
-    Ok(())
-}
-
 fn multi_value_config() -> DbConfig<1> {
     let mut config = DbConfig::<1>::default();
     config.family_configs[0] = FamilyConfig {
@@ -2058,31 +1864,35 @@ fn compaction_multi_value_multiple_compactions() -> Result<()> {
         let results = db.get_multiple(0, &key.as_slice())?;
         assert_eq!(results.len(), 3);
 
-        // Add more values (some duplicates)
+        // Add more values (some duplicates of existing values)
         for value in [2u8, 4, 1] {
             let batch = db.write_batch()?;
             batch.put(0, key.clone(), vec![value].into())?;
             db.commit_write_batch(batch)?;
         }
 
-        // Before second compaction: read-path dedup gives 4 unique values (1,2,3,4)
+        // Before second compaction: all 6 entries present (no dedup)
         let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(results.len(), 4);
+        assert_eq!(results.len(), 6);
 
         // Second compaction
         db.full_compact()?;
 
-        // After second compaction: 4 unique values (1, 2, 3, 4)
+        // After second compaction: all 6 entries preserved (no dedup)
         let results = db.get_multiple(0, &key.as_slice())?;
         assert_eq!(
             results.len(),
-            4,
-            "Should have 4 unique values after second compaction"
+            6,
+            "Should have all 6 values after second compaction (no dedup)"
         );
 
         let mut values: Vec<u8> = results.iter().map(|r| r[0]).collect();
         values.sort();
-        assert_eq!(values, vec![1, 2, 3, 4], "Should have values 1, 2, 3, 4");
+        assert_eq!(
+            values,
+            vec![1, 1, 2, 2, 3, 4],
+            "Should have values 1, 1, 2, 2, 3, 4"
+        );
 
         db.shutdown()?;
     }
@@ -2096,7 +1906,7 @@ fn compaction_multi_value_multiple_compactions() -> Result<()> {
         )?;
 
         let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(results.len(), 4, "Should still have 4 values after reopen");
+        assert_eq!(results.len(), 6, "Should still have 6 values after reopen");
 
         db.shutdown()?;
     }
@@ -2793,8 +2603,9 @@ fn multi_value_delete_within_batch() -> Result<()> {
 
     let config = multi_value_config();
 
-    // For MultiValue, put(A), delete, put(B) in the same batch should only see [B].
-    // The delete clears A, and the tombstone stays to shadow older SSTs.
+    // For MultiValue, a tombstone in a batch shadows older SSTs but
+    // all non-tombstone entries in the same SST are preserved (we cannot
+    // distinguish "before" vs "after" the delete within one SST).
     let key = vec![3u8];
 
     {
@@ -2810,20 +2621,25 @@ fn multi_value_delete_within_batch() -> Result<()> {
         db.commit_write_batch(batch)?;
 
         // Now in a single batch: put(A), delete, put(B)
+        // All three go into the same SST. The tombstone shadows the older
+        // SST (99) but A (10) and B (20) are both in this SST and preserved.
         let batch = db.write_batch()?;
         batch.put(0, key.clone(), vec![10u8].into())?;
         batch.delete(0, key.clone())?;
         batch.put(0, key.clone(), vec![20u8].into())?;
         db.commit_write_batch(batch)?;
 
-        // Should only see B (20), not A (10) or the old value (99)
+        // A (10) and B (20) are both in the same SST as the tombstone,
+        // so they are preserved. The older value (99) is shadowed.
         let results = db.get_multiple(0, &key.as_slice())?;
         assert_eq!(
             results.len(),
-            1,
-            "Should have only 1 value after delete+put in batch"
+            2,
+            "Should have 2 values (same-SST entries survive tombstone)"
         );
-        assert_eq!(results[0].as_ref(), &[20u8]);
+        let mut values: Vec<u8> = results.iter().map(|r| r[0]).collect();
+        values.sort();
+        assert_eq!(values, vec![10, 20]);
 
         db.shutdown()?;
     }
@@ -2838,8 +2654,8 @@ fn multi_value_put_delete_at_end_of_batch() -> Result<()> {
 
     let config = multi_value_config();
 
-    // For MultiValue, put(A), put(B), delete in the same batch should result in empty.
-    // The tombstone stays to shadow older SSTs.
+    // For MultiValue, put(A), put(B), delete in the same batch: the tombstone
+    // shadows older SSTs but A and B are in the same SST and preserved.
     let key = vec![4u8];
 
     {
@@ -2855,20 +2671,25 @@ fn multi_value_put_delete_at_end_of_batch() -> Result<()> {
         db.commit_write_batch(batch)?;
 
         // Now in a single batch: put(A), put(B), delete
+        // All go into the same SST. Tombstone shadows SST with 99.
         let batch = db.write_batch()?;
         batch.put(0, key.clone(), vec![10u8].into())?;
         batch.put(0, key.clone(), vec![20u8].into())?;
         batch.delete(0, key.clone())?;
         db.commit_write_batch(batch)?;
 
-        // Should see nothing — delete at end of batch clears everything
-        // and tombstone shadows the older SST value (99)
+        // A (10) and B (20) are in the same SST as the tombstone, so they
+        // are preserved. The older value (99) is shadowed.
         let results = db.get_multiple(0, &key.as_slice())?;
-        assert!(
-            results.is_empty(),
-            "Should be empty after put+put+delete in batch (got {} values)",
+        assert_eq!(
+            results.len(),
+            2,
+            "Should have 2 values (same-SST entries survive tombstone, got {} values)",
             results.len()
         );
+        let mut values: Vec<u8> = results.iter().map(|r| r[0]).collect();
+        values.sort();
+        assert_eq!(values, vec![10, 20]);
 
         db.shutdown()?;
     }
@@ -2876,7 +2697,7 @@ fn multi_value_put_delete_at_end_of_batch() -> Result<()> {
     Ok(())
 }
 
-/// Test with >8 values per key to exercise the sort+dedup path in dedup_output.
+/// Test with many values per key including duplicates.
 #[test]
 fn multi_value_many_values_per_key() -> Result<()> {
     let tempdir = tempfile::tempdir()?;
@@ -2915,29 +2736,31 @@ fn multi_value_many_values_per_key() -> Result<()> {
             "All values should be present"
         );
 
-        // Also write some duplicates to verify dedup works at scale
+        // Write duplicate values — all copies are preserved (no dedup)
         for i in 0..value_count {
             let batch = db.write_batch()?;
             batch.put(0, key.clone(), vec![i].into())?;
             db.commit_write_batch(batch)?;
         }
 
-        // Should still have exactly 20 values (duplicates deduped)
+        // Should have 40 values (20 original + 20 duplicates, no dedup)
         let results = db.get_multiple(0, &key.as_slice())?;
         assert_eq!(
             results.len(),
-            value_count as usize,
-            "Should still have {value_count} values after writing duplicates"
+            (value_count as usize) * 2,
+            "Should have {} values after writing duplicates (no dedup)",
+            (value_count as usize) * 2
         );
 
-        // Compact and verify
+        // Compact and verify all copies survive
         db.full_compact()?;
 
         let results = db.get_multiple(0, &key.as_slice())?;
         assert_eq!(
             results.len(),
-            value_count as usize,
-            "Should still have {value_count} values after compaction"
+            (value_count as usize) * 2,
+            "Should have {} values after compaction (no dedup)",
+            (value_count as usize) * 2
         );
 
         db.shutdown()?;

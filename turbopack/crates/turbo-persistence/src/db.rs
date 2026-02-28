@@ -1234,20 +1234,30 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 current = Some(entry);
                             }
                             if let Some(entry) = current {
-                                let is_used = used_key_hashes
-                                    .as_ref()
-                                    .is_some_and(|amqf| amqf.contains_fingerprint(entry.hash));
-                                let collector = if is_used {
-                                    &mut used_collector
-                                } else {
-                                    &mut unused_collector
-                                };
-                                collector.add_entry(
-                                    entry,
-                                    path,
-                                    sequence_number,
-                                    &mut keys_written,
-                                )?;
+                                // For MultiValue, check if this last entry is
+                                // shadowed by a tombstone in the same key group.
+                                let dominated_by_tombstone = key_group_has_tombstone
+                                    && family_config.kind == FamilyKind::MultiValue
+                                    && !matches!(
+                                        entry.value,
+                                        lookup_entry::LazyLookupValue::Eager(LookupValue::Deleted)
+                                    );
+                                if !dominated_by_tombstone {
+                                    let is_used = used_key_hashes
+                                        .as_ref()
+                                        .is_some_and(|amqf| amqf.contains_fingerprint(entry.hash));
+                                    let collector = if is_used {
+                                        &mut used_collector
+                                    } else {
+                                        &mut unused_collector
+                                    };
+                                    collector.add_entry(
+                                        entry,
+                                        path,
+                                        sequence_number,
+                                        &mut keys_written,
+                                    )?;
+                                }
                             }
 
                             // Close remaining writers
@@ -1493,11 +1503,9 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                             found_in_sst = true;
                         }
                         inner.accessed_key_hashes[family].insert(hash);
-                        // The SST lookup guarantees that if a Deleted
-                        // tombstone is present it is the first element
-                        // in the results vector. Values after the
-                        // tombstone in the same SST were written after
-                        // the delete and should be kept.
+                        // A tombstone in an SST stops the search across
+                        // older SSTs but non-tombstone values in the same
+                        // SST and from newer layers are kept.
                         let mut found_tombstone = false;
                         for value in values {
                             match value {
@@ -1535,8 +1543,8 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                         }
                         if found_tombstone {
                             // Tombstone stops the search across older
-                            // SSTs but we keep values from this SST
-                            // (after the tombstone) and from newer layers.
+                            // SSTs but we keep non-tombstone values from
+                            // this SST and from newer layers.
                             if size == 0 {
                                 span.record("result_size", "deleted");
                             } else {
