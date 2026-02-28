@@ -64,63 +64,15 @@ pub fn sort_and_dedup<const ALREADY_SORTED_BY_KEY: bool, E: SortableEntry>(
         }
         FamilyKind::MultiValue => {
             if !ALREADY_SORTED_BY_KEY {
+                // Stable sort by key only — preserves insertion order within key groups.
+                // No value sorting, no deduplication. Compaction handles tombstone
+                // shadowing via streaming; write path keeps everything.
                 entries.sort_by(|a, b| a.cmp_key(b));
             }
-            // Prune entries before the last tombstone within each key group.
-            prune_deleted_groups(entries, &mut dropped);
-            // Re-sort by (key, value) for SST storage and dedup identical pairs.
-            entries.sort();
-            dedupe_key_value_pairs(entries, &mut dropped);
+            // No prune_deleted_groups, no dedup — return everything written
         }
     }
     dropped
-}
-
-/// Like `Vec::dedup` but accumulates dropped entry sizes.
-fn dedupe_key_value_pairs<E: SortableEntry>(entries: &mut Vec<E>, dropped: &mut DroppedSize) {
-    entries.dedup_by(|a, b| {
-        if a == b {
-            let (ks, vs) = a.entry_size();
-            dropped.key_size += ks;
-            dropped.value_size += vs;
-            true
-        } else {
-            false
-        }
-    });
-}
-
-/// For MultiValue families: within each key group (sorted by key, preserving
-/// insertion order via stable sort), if a Deleted tombstone is present, discard all
-/// entries before the last tombstone. The tombstone itself plus any entries after it survive.
-fn prune_deleted_groups<E: SortableEntry>(entries: &mut Vec<E>, dropped: &mut DroppedSize) {
-    let mut i = entries.len();
-    while i > 0 {
-        // Find the last Deleted entry in entries[..i]
-        let Some(del_pos) = entries[..i].iter().rposition(|e| e.is_deleted()) else {
-            break;
-        };
-
-        // Scan backwards to find the start of this key group
-        let group_start = {
-            let mut start = del_pos;
-            while start > 0 && entries[start - 1].cmp_key(&entries[del_pos]) == Ordering::Equal {
-                start -= 1;
-            }
-            start
-        };
-
-        // Accumulate sizes of entries being removed
-        for e in &entries[group_start..del_pos] {
-            let (ks, vs) = e.entry_size();
-            dropped.key_size += ks;
-            dropped.value_size += vs;
-        }
-
-        // Remove entries before the tombstone (group_start..del_pos)
-        entries.drain(group_start..del_pos);
-        i = group_start;
-    }
 }
 
 /// Classification of a value for sorting purposes.

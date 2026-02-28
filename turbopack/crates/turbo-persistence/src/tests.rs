@@ -2421,14 +2421,14 @@ fn multi_value_delete_one_key_preserves_others() -> Result<()> {
 }
 
 #[test]
-fn multi_value_dedup_same_value_across_batches() -> Result<()> {
+fn multi_value_no_dedup_same_value_across_batches() -> Result<()> {
     let tempdir = tempfile::tempdir()?;
     let path = tempdir.path();
 
     let config = multi_value_config();
 
-    // Writing the same key-value pair in multiple batches should deduplicate
-    // on read so we only get one copy.
+    // Writing the same key-value pair in multiple batches should return
+    // all copies (no deduplication).
     let key = vec![1u8];
 
     {
@@ -2445,10 +2445,16 @@ fn multi_value_dedup_same_value_across_batches() -> Result<()> {
             db.commit_write_batch(batch)?;
         }
 
-        // Should return only 1 copy despite being in 3 SSTs
+        // Should return all 3 copies (no dedup)
         let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(results.len(), 1, "Duplicate values should be deduplicated");
-        assert_eq!(results[0].as_ref(), &[42u8]);
+        assert_eq!(
+            results.len(),
+            3,
+            "Duplicate values should NOT be deduplicated"
+        );
+        for result in &results {
+            assert_eq!(result.as_ref(), &[42u8]);
+        }
 
         db.shutdown()?;
     }
@@ -2462,13 +2468,15 @@ fn multi_value_dedup_same_value_across_batches() -> Result<()> {
         )?;
 
         let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(results.len(), 1, "Dedup should persist across reopen");
+        assert_eq!(results.len(), 3, "No dedup should persist across reopen");
 
         // Compact and verify
         db.full_compact()?;
         let results = db.get_multiple(0, &key.as_slice())?;
-        assert_eq!(results.len(), 1, "Dedup should hold after compaction");
-        assert_eq!(results[0].as_ref(), &[42u8]);
+        assert_eq!(results.len(), 3, "No dedup should hold after compaction");
+        for result in &results {
+            assert_eq!(result.as_ref(), &[42u8]);
+        }
 
         db.shutdown()?;
     }
@@ -2477,14 +2485,14 @@ fn multi_value_dedup_same_value_across_batches() -> Result<()> {
 }
 
 #[test]
-fn multi_value_dedup_same_value_within_batch() -> Result<()> {
+fn multi_value_no_dedup_same_value_within_batch() -> Result<()> {
     let tempdir = tempfile::tempdir()?;
     let path = tempdir.path();
 
     let config = multi_value_config();
 
     // Writing the same key-value pair multiple times within a single batch
-    // should also be deduplicated on read.
+    // should return all copies (no deduplication).
     let key = vec![2u8];
 
     {
@@ -2501,17 +2509,17 @@ fn multi_value_dedup_same_value_within_batch() -> Result<()> {
         batch.put(0, key.clone(), vec![20u8].into())?;
         db.commit_write_batch(batch)?;
 
-        // Should return only 2 unique values
+        // Should return all 4 entries (no dedup)
         let results = db.get_multiple(0, &key.as_slice())?;
         assert_eq!(
             results.len(),
-            2,
-            "Should have 2 unique values, not 4 duplicates"
+            4,
+            "Should have all 4 values, no deduplication"
         );
 
         let mut values: Vec<u8> = results.iter().map(|r| r[0]).collect();
         values.sort();
-        assert_eq!(values, vec![10, 20]);
+        assert_eq!(values, vec![10, 10, 20, 20]);
 
         db.shutdown()?;
     }

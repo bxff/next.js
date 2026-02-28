@@ -1094,6 +1094,12 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
 
                             let mut current: Option<LookupEntry> = None;
 
+                            // Multi-value tombstone tracking: when a tombstone is encountered
+                            // (newest-first iteration), all subsequent entries for that key
+                            // are shadowed and skipped.
+                            let family_config = &self.config.family_configs[family as usize];
+                            let mut key_group_has_tombstone = false;
+
                             struct Collector {
                                 /// The active writer and its sequence number. `None` if no
                                 /// entries have been added since the last flush. We defer
@@ -1139,14 +1145,10 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 /// Closes the current SST file (flushing remaining blocks and
                                 /// writing the index) and records it in the completed files
                                 /// list.
-                                fn close_sst_file(
-                                    &mut self,
-                                    keys_written: &mut u64,
-                                ) -> Result<()> {
+                                fn close_sst_file(&mut self, keys_written: &mut u64) -> Result<()> {
                                     if let Some((seq, writer)) = self.writer.take() {
                                         let _span =
-                                            tracing::trace_span!("close merged sst file")
-                                                .entered();
+                                            tracing::trace_span!("close merged sst file").entered();
                                         let (meta, file) = writer.close()?;
                                         *keys_written += meta.entries;
                                         self.new_sst_files.push((seq, file, meta));
@@ -1196,6 +1198,9 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 // Remove duplicates
                                 if let Some(current) = current.take() {
                                     if current.key != entry.key {
+                                        // New key group: reset tombstone flag
+                                        key_group_has_tombstone = false;
+
                                         let is_used =
                                             used_key_hashes.as_ref().is_some_and(|amqf| {
                                                 amqf.contains_fingerprint(current.hash)
@@ -1211,8 +1216,41 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                             sequence_number,
                                             &mut keys_written,
                                         )?;
+                                    } else if family_config.kind == FamilyKind::MultiValue {
+                                        // Same key, MultiValue: check tombstone shadowing
+                                        let current_is_tombstone = matches!(
+                                            current.value,
+                                            lookup_entry::LazyLookupValue::Eager(
+                                                LookupValue::Deleted
+                                            )
+                                        );
+
+                                        if !key_group_has_tombstone {
+                                            // Haven't seen a tombstone yet for this key group
+                                            let is_used =
+                                                used_key_hashes.as_ref().is_some_and(|amqf| {
+                                                    amqf.contains_fingerprint(current.hash)
+                                                });
+                                            let collector = if is_used {
+                                                &mut used_collector
+                                            } else {
+                                                &mut unused_collector
+                                            };
+                                            collector.add_entry(
+                                                current,
+                                                path,
+                                                sequence_number,
+                                                &mut keys_written,
+                                            )?;
+
+                                            if current_is_tombstone {
+                                                key_group_has_tombstone = true;
+                                            }
+                                        }
+                                        // else: current is shadowed by an earlier tombstone, drop
+                                        // it
                                     } else {
-                                        // Override value
+                                        // SingleValue: Override value (keep newer, drop older)
                                         // TODO delete blob file
                                     }
                                 }
@@ -1248,7 +1286,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                 indices,
                             })
                         })
-
                         .with_context(|| {
                             format!("Failed to merge database files for family {family}")
                         })?;
