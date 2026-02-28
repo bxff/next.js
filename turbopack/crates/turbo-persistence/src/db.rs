@@ -1033,8 +1033,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                     min_hash: entry.min_hash(),
                                     max_hash: entry.max_hash(),
                                     amqf,
-                                    key_compression_dictionary_length: entry
-                                        .key_compression_dictionary_length(),
                                     block_count: entry.block_count(),
                                     size: entry.size(),
                                     flags: entry.flags(),
@@ -1044,27 +1042,6 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
                                     seq: entry.sequence_number(),
                                     meta,
                                 });
-                            }
-
-                            fn create_sst_file<'l, S: ParallelScheduler>(
-                                parallel_scheduler: &S,
-                                entries: &[LookupEntry<'l>],
-                                total_key_size: usize,
-                                path: &Path,
-                                seq: u32,
-                                flags: MetaEntryFlags,
-                            ) -> Result<(u32, File, StaticSortedFileBuilderMeta<'static>)>
-                            {
-                                let _span = tracing::trace_span!("write merged sst file").entered();
-                                let (meta, file) = parallel_scheduler.block_in_place(|| {
-                                    write_static_stored_file(
-                                        entries,
-                                        total_key_size,
-                                        &path.join(format!("{seq:08}.sst")),
-                                        flags,
-                                    )
-                                })?;
-                                Ok((seq, file, meta))
                             }
 
                             // Open SST files independently for compaction.
@@ -1452,7 +1429,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         &self,
         family: usize,
         key: &K,
-    ) -> Result<SmallVec<[ArcSlice<u8>; 1]>> {
+    ) -> Result<SmallVec<[ArcBytes; 1]>> {
         debug_assert!(family < FAMILIES, "Family index out of bounds");
         if self.config.family_configs[family].kind != FamilyKind::MultiValue {
             // This is an error in our caller so just panic
@@ -1471,7 +1448,7 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
 
     /// Deduplicates a list of values. The output order is undefined (callers must
     /// not rely on any particular ordering).
-    fn dedup_output(output: &mut SmallVec<[ArcSlice<u8>; 1]>) {
+    fn dedup_output(output: &mut SmallVec<[ArcBytes; 1]>) {
         // Implementation is to sort and dedup since it is trivial and we expect the lists to be
         // extremely short.
         output.sort_unstable_by(|a, b| a.as_ref().cmp(b.as_ref()));
@@ -1487,10 +1464,10 @@ impl<S: ParallelScheduler, const FAMILIES: usize> TurboPersistence<S, FAMILIES> 
         family: usize,
         key: &K,
         span: &EnteredSpan,
-    ) -> Result<SmallVec<[ArcSlice<u8>; 1]>> {
+    ) -> Result<SmallVec<[ArcBytes; 1]>> {
         let hash = hash_key(key);
         let inner = self.inner.read();
-        let mut output: SmallVec<[ArcSlice<u8>; 1]> = SmallVec::new();
+        let mut output: SmallVec<[ArcBytes; 1]> = SmallVec::new();
         // Track whether we found the key in any SST (even if deleted).
         // Used for miss_global stat: only fires if key was never found anywhere.
         #[cfg(feature = "stats")]

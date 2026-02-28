@@ -72,6 +72,7 @@ pub struct WriteBatch<K: StoreKey + Send, S: ParallelScheduler, const FAMILIES: 
     /// The database path
     db_path: PathBuf,
     /// Per-family configuration (kind: SingleValue/MultiValue).
+    #[cfg_attr(not(feature = "verify_sst_content"), allow(dead_code))]
     family_configs: [FamilyConfig; FAMILIES],
     /// The current sequence number counter. Increased for every new SST file or blob file.
     current_sequence_number: AtomicU32,
@@ -203,8 +204,7 @@ impl<K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize>
         // driving the work to slow down task submission in this case.
         for mut global_collector in full_collectors {
             // When the global collector is full, we create a new SST file.
-            let kind = self.family_configs[usize_from_u32(family)].kind;
-            let sst = self.create_sst_file(family, global_collector.sorted(kind))?;
+            let sst = self.create_sst_file(family, global_collector.sorted())?;
             self.new_sst_files.lock().push(sst);
             drop(global_collector);
         }
@@ -265,8 +265,7 @@ impl<K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize>
         match &mut *collector_state {
             GlobalCollectorState::Unsharded(collector) => {
                 if !collector.is_empty() {
-                    let kind = self.family_configs[usize_from_u32(family)].kind;
-                    let sst = self.create_sst_file(family, collector.sorted(kind))?;
+                    let sst = self.create_sst_file(family, collector.sorted())?;
                     collector.clear();
                     self.new_sst_files.lock().push(sst);
                 }
@@ -278,11 +277,10 @@ impl<K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize>
                 ) else {
                     unreachable!();
                 };
-                let kind = self.family_configs[usize_from_u32(family)].kind;
                 self.parallel_scheduler
                     .try_parallel_for_each_mut(&mut shards, |collector| {
                         if !collector.is_empty() {
-                            let sst = self.create_sst_file(family, collector.sorted(kind))?;
+                            let sst = self.create_sst_file(family, collector.sorted())?;
                             collector.clear();
                             self.new_sst_files.lock().push(sst);
                             collector.drop_contents();
@@ -367,8 +365,7 @@ impl<K: StoreKey + Send + Sync, S: ParallelScheduler, const FAMILIES: usize>
             |(family, mut collector)| {
                 let family = family as u32;
                 if !collector.is_empty() {
-                    let kind = self.family_configs[usize_from_u32(family)].kind;
-                    let sst = self.create_sst_file(family, collector.sorted(kind))?;
+                    let sst = self.create_sst_file(family, collector.sorted())?;
                     collector.clear();
                     drop(collector);
                     shared_new_sst_files.lock().push(sst);

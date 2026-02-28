@@ -1,10 +1,8 @@
 use std::mem::take;
 
 use crate::{
-    FamilyKind, ValueBuffer,
-    collector_entry::{
-        CollectorEntry, CollectorEntryValue, EntryKey, TINY_VALUE_THRESHOLD, sort_and_dedup,
-    },
+    ValueBuffer,
+    collector_entry::{CollectorEntry, CollectorEntryValue, EntryKey, TINY_VALUE_THRESHOLD},
     constants::{
         DATA_THRESHOLD_PER_INITIAL_FILE, MAX_ENTRIES_PER_INITIAL_FILE, MAX_SMALL_VALUE_SIZE,
     },
@@ -118,10 +116,14 @@ impl<K: StoreKey, const SIZE_SHIFT: usize> Collector<K, SIZE_SHIFT> {
     /// For `SingleValue`: only the last entry per key is kept (latest write wins).
     /// For `MultiValue`: deletes discard all prior entries for that key within this batch,
     /// but the tombstone itself is kept to shadow older SSTs. Duplicate values are also removed.
-    pub fn sorted(&mut self, kind: FamilyKind) -> (&[CollectorEntry<K>], usize) {
-        let dropped = sort_and_dedup::<false, _>(&mut self.entries, kind);
-        self.total_key_size -= dropped.key_size;
-        self.total_value_size -= dropped.value_size;
+    pub fn sorted(&mut self) -> (&[CollectorEntry<K>], usize) {
+        self.entries.sort_unstable_by(|a, b| {
+            a.key
+                .cmp(&b.key)
+                // Tombstones must sort before other values for the same key so that
+                // the SST binary-search hits them first during FIND_ALL scans.
+                .then_with(|| b.value.is_deleted().cmp(&a.value.is_deleted()))
+        });
         (&self.entries, self.total_key_size)
     }
 
